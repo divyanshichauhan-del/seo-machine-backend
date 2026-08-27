@@ -10,7 +10,7 @@ app = FastAPI(title="SEO Machine Backend", version="1.0.0")
 # Allow your Next.js frontend to call this API
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "https://your-vercel-url.vercel.app"],
+    allow_origins=["http://localhost:3000", "https://your-vercel-url.vercel.app", "https://seo-content-generator-dusky.vercel.app", "https://seo-machine-backend.onrender.com" ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
