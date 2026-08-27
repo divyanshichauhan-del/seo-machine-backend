@@ -241,6 +241,41 @@ Return ONLY the JSON.""")
             "status": "completed",
         }).eq("id", content_id).execute()
 
+                # ─── Save Topic Research Data ───
+        serp_data = {
+            "word_count": word_count,
+            "seo_score": seo_score,
+            "keyword_density": mapping_data.get("keyword_density", 0),
+            "keyword_distribution": mapping_data.get("keyword_distribution", "unknown"),
+            "heading_count": content.count("##"),
+            "internal_links_suggested": len(links_data.get("internal_links", [])),
+        }
+
+        opportunities = []
+        for gap in analysis_data.get("competitor_gaps", []):
+            opportunities.append({
+                "title": gap,
+                "description": f"Content gap identified for: {gap}",
+                "score": 75,
+            })
+        for suggestion in mapping_data.get("optimization_suggestions", []):
+            opportunities.append({
+                "title": suggestion,
+                "description": "SEO optimization opportunity",
+                "score": 65,
+            })
+
+        supabase.table("research").insert({
+            "user_id": user_id,
+            "website_id": website_id,
+            "topic": topic,
+            "search_intent": analysis_data.get("search_intent", "informational"),
+            "competitor_count": len(analysis_data.get("competitor_gaps", [])),
+            "avg_word_count": word_count,
+            "serp_data": serp_data,
+            "opportunities": opportunities,
+        }).execute()
+
         return {
             "success": True,
             "content_id": content_id,
