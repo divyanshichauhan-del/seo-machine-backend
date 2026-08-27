@@ -1,0 +1,257 @@
+from fastapi import APIRouter, HTTPException
+from config import SUPABASE_URL, SUPABASE_SERVICE_KEY, OPENAI_API_KEY
+from supabase import create_client
+from openai import OpenAI
+import json
+import time
+
+router = APIRouter(prefix="/content", tags=["Content Generator"])
+
+supabase = create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
+openai_client = OpenAI(api_key=OPENAI_API_KEY)
+
+
+def log_agent(content_id: str, user_id: str, agent_name: str, status: str, result: dict):
+    """Save an agent's activity to the agent_logs table."""
+    supabase.table("agent_logs").insert({
+        "content_id": content_id,
+        "user_id": user_id,
+        "agent_name": agent_name,
+        "status": status,
+        "result": result,
+        "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "completed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) if status == "completed" else None,
+    }).execute()
+
+
+def run_agent(agent_name: str, prompt: str, max_tokens: int = 1000) -> str:
+    """Run a single AI agent and return its response text."""
+    response = openai_client.chat.completions.create(
+        model="gpt-4o",
+        messages=[{"role": "user", "content": prompt}],
+        max_tokens=max_tokens,
+        temperature=0.4,
+    )
+    return response.choices[0].message.content.strip()
+
+
+@router.post("/generate-pipeline")
+async def generate_pipeline(data: dict):
+    """
+    Runs the full 5-agent pipeline:
+    1. Content Analyzer — researches the topic
+    2. SEO Optimizer — writes SEO-optimized content
+    3. Meta Creator — generates title and meta description
+    4. Internal Linker — suggests internal links
+    5. Keyword Mapper — maps keywords throughout the content
+    """
+    topic = data.get("topic")
+    website_id = data.get("website_id")
+    user_id = data.get("user_id")
+    website_name = data.get("website_name", "")
+    website_url = data.get("website_url", "")
+    website_description = data.get("website_description", "")
+
+    if not topic or not website_id or not user_id:
+        raise HTTPException(status_code=400, detail="topic, website_id, and user_id are required")
+
+    # Create a content entry with status "generating"
+    content_entry = supabase.table("contents").insert({
+        "website_id": website_id,
+        "user_id": user_id,
+        "topic": topic,
+        "status": "generating",
+    }).execute()
+
+    content_id = content_entry.data[0]["id"]
+    pipeline_results = {}
+
+    try:
+        # ─── Agent 1: Content Analyzer ───
+        log_agent(content_id, user_id, "Content Analyzer", "running", {})
+
+        analysis = run_agent("Content Analyzer", f"""You are a Content Analyzer agent. Research and analyze this topic for an SEO article.
+
+Topic: {topic}
+Website: {website_name} ({website_url})
+
+Provide a JSON response with:
+{{
+    "target_audience": "who this content is for",
+    "search_intent": "informational/commercial/transactional",
+    "key_points": ["point1", "point2", "point3", "point4", "point5"],
+    "suggested_word_count": 1500,
+    "content_angle": "unique angle to approach this topic",
+    "competitor_gaps": ["gap1", "gap2", "gap3"]
+}}
+
+Return ONLY the JSON, no other text.""")
+
+        # Clean markdown code blocks if present
+        if analysis.startswith("```"):
+            analysis = analysis.split("\n", 1)[1].rsplit("```", 1)[0]
+
+        analysis_data = json.loads(analysis)
+        pipeline_results["content_analyzer"] = analysis_data
+        log_agent(content_id, user_id, "Content Analyzer", "completed", analysis_data)
+
+        # ─── Agent 2: SEO Optimizer (Content Writer) ───
+        log_agent(content_id, user_id, "SEO Optimizer", "running", {})
+
+        article = run_agent("SEO Optimizer", f"""You are an SEO Optimizer agent. Write a comprehensive, SEO-optimized article.
+
+Topic: {topic}
+Website: {website_name}
+Website Description: {website_description or "Not provided"}
+Target Audience: {analysis_data.get("target_audience", "general")}
+Content Angle: {analysis_data.get("content_angle", "")}
+Key Points to Cover: {json.dumps(analysis_data.get("key_points", []))}
+Target Word Count: {analysis_data.get("suggested_word_count", 1500)}
+
+Instructions:
+1. Write a compelling, SEO-friendly title on the first line as TITLE: [title]
+2. Write --- on the second line
+3. Then write the full article with ## for H2 and ### for H3 headings
+4. Include an engaging introduction
+5. Cover all key points in structured sections
+6. Include practical tips and actionable advice
+7. Write a conclusion with a call to action
+8. Naturally incorporate the topic keyword throughout""", max_tokens=4000)
+
+        pipeline_results["seo_optimizer"] = {"article_length": len(article.split())}
+        log_agent(content_id, user_id, "SEO Optimizer", "completed", {"word_count": len(article.split())})
+
+        # Parse title and content
+        title = topic
+        content = article
+        if "TITLE:" in article and "---" in article:
+            title_match = article.split("TITLE:")
+            if len(title_match) > 1:
+                title = title_match[1].split("\n")[0].strip()
+            content = article.split("---", 1)[1].strip()
+
+        # ─── Agent 3: Meta Creator ───
+        log_agent(content_id, user_id, "Meta Creator", "running", {})
+
+        meta = run_agent("Meta Creator", f"""You are a Meta Creator agent. Generate SEO metadata for this article.
+
+Title: {title}
+Topic: {topic}
+First 500 chars of content: {content[:500]}
+
+Return a JSON response:
+{{
+    "meta_title": "SEO optimized title (50-60 chars)",
+    "meta_description": "Compelling meta description (150-160 chars)",
+    "focus_keyword": "primary keyword",
+    "secondary_keywords": ["kw1", "kw2", "kw3"],
+    "slug": "url-friendly-slug"
+}}
+
+Return ONLY the JSON.""")
+
+        if meta.startswith("```"):
+            meta = meta.split("\n", 1)[1].rsplit("```", 1)[0]
+
+        meta_data = json.loads(meta)
+        pipeline_results["meta_creator"] = meta_data
+        log_agent(content_id, user_id, "Meta Creator", "completed", meta_data)
+
+        # ─── Agent 4: Internal Linker ───
+        log_agent(content_id, user_id, "Internal Linker", "running", {})
+
+        links = run_agent("Internal Linker", f"""You are an Internal Linker agent. Suggest internal links for this article.
+
+Website: {website_name} ({website_url})
+Article Topic: {topic}
+Article Title: {title}
+
+Suggest 5 internal links that should be added to this article. For each, provide the anchor text and a suggested URL path.
+
+Return a JSON response:
+{{
+    "internal_links": [
+        {{"anchor_text": "text to link", "suggested_path": "/blog/related-topic", "reason": "why this link adds value"}}
+    ]
+}}
+
+Return ONLY the JSON.""")
+
+        if links.startswith("```"):
+            links = links.split("\n", 1)[1].rsplit("```", 1)[0]
+
+        links_data = json.loads(links)
+        pipeline_results["internal_linker"] = links_data
+        log_agent(content_id, user_id, "Internal Linker", "completed", links_data)
+
+        # ─── Agent 5: Keyword Mapper ───
+        log_agent(content_id, user_id, "Keyword Mapper", "running", {})
+
+        mapping = run_agent("Keyword Mapper", f"""You are a Keyword Mapper agent. Analyze keyword usage in this article.
+
+Topic: {topic}
+Focus Keyword: {meta_data.get("focus_keyword", topic)}
+Secondary Keywords: {json.dumps(meta_data.get("secondary_keywords", []))}
+Article Content (first 1000 chars): {content[:1000]}
+
+Analyze the keyword placement and return:
+{{
+    "keyword_density": <percentage as float>,
+    "keyword_in_title": true/false,
+    "keyword_in_first_paragraph": true/false,
+    "keyword_in_headings": true/false,
+    "keyword_distribution": "even/front-loaded/back-loaded",
+    "optimization_suggestions": ["suggestion1", "suggestion2", "suggestion3"]
+}}
+
+Return ONLY the JSON.""")
+
+        if mapping.startswith("```"):
+            mapping = mapping.split("\n", 1)[1].rsplit("```", 1)[0]
+
+        mapping_data = json.loads(mapping)
+        pipeline_results["keyword_mapper"] = mapping_data
+        log_agent(content_id, user_id, "Keyword Mapper", "completed", mapping_data)
+
+        # ─── Calculate SEO Score ───
+        word_count = len(content.split())
+        seo_score = 60
+        if word_count > 1000:
+            seo_score += 10
+        if word_count > 1500:
+            seo_score += 5
+        if "##" in content:
+            seo_score += 5
+        if "###" in content:
+            seo_score += 5
+        if mapping_data.get("keyword_in_title"):
+            seo_score += 5
+        if mapping_data.get("keyword_in_headings"):
+            seo_score += 5
+        if mapping_data.get("keyword_in_first_paragraph"):
+            seo_score += 5
+        seo_score = min(seo_score, 100)
+
+        # ─── Update content in Supabase ───
+        supabase.table("contents").update({
+            "title": meta_data.get("meta_title", title),
+            "content": content,
+            "seo_score": seo_score,
+            "word_count": word_count,
+            "status": "completed",
+        }).eq("id", content_id).execute()
+
+        return {
+            "success": True,
+            "content_id": content_id,
+            "title": meta_data.get("meta_title", title),
+            "word_count": word_count,
+            "seo_score": seo_score,
+            "pipeline_results": pipeline_results,
+        }
+
+    except Exception as e:
+        # Mark as failed if something goes wrong
+        supabase.table("contents").update({"status": "failed"}).eq("id", content_id).execute()
+        log_agent(content_id, user_id, "Pipeline", "failed", {"error": str(e)})
+        raise HTTPException(status_code=500, detail=str(e))
