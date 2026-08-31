@@ -51,19 +51,25 @@ async def generate_pipeline(data: dict):
     website_name = data.get("website_name", "")
     website_url = data.get("website_url", "")
     website_description = data.get("website_description", "")
+    content_id = data.get("content_id")  # Accept existing content_id from frontend
 
     if not topic or not website_id or not user_id:
         raise HTTPException(status_code=400, detail="topic, website_id, and user_id are required")
 
-    # Create a content entry with status "generating"
-    content_entry = supabase.table("contents").insert({
-        "website_id": website_id,
-        "user_id": user_id,
-        "topic": topic,
-        "status": "generating",
-    }).execute()
+    # If content_id is provided, UPDATE the existing entry; otherwise INSERT a new one
+    if content_id:
+        supabase.table("contents").update({
+            "status": "generating",
+        }).eq("id", content_id).execute()
+    else:
+        content_entry = supabase.table("contents").insert({
+            "website_id": website_id,
+            "user_id": user_id,
+            "topic": topic,
+            "status": "generating",
+        }).execute()
+        content_id = content_entry.data[0]["id"]
 
-    content_id = content_entry.data[0]["id"]
     pipeline_results = {}
 
     try:
@@ -241,7 +247,7 @@ Return ONLY the JSON.""")
             "status": "completed",
         }).eq("id", content_id).execute()
 
-                # ─── Save Topic Research Data ───
+        # ─── Save Topic Research Data ───
         serp_data = {
             "word_count": word_count,
             "seo_score": seo_score,
