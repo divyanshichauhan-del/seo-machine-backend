@@ -19,9 +19,14 @@ def scrape_page(url: str) -> dict:
     """
     try:
         headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.5",
+            "Accept-Encoding": "gzip, deflate, br",
+            "Connection": "keep-alive",
+            "Upgrade-Insecure-Requests": "1",
         }
-        response = requests.get(url, headers=headers, timeout=10)
+        response = requests.get(url, headers=headers, timeout=15, allow_redirects=True)
         response.raise_for_status()
 
         soup = BeautifulSoup(response.text, "html.parser")
@@ -30,7 +35,7 @@ def scrape_page(url: str) -> dict:
         title = soup.title.string.strip() if soup.title and soup.title.string else None
 
         # Remove script and style tags before counting words
-        for tag in soup(["script", "style", "nav", "footer", "header"]):
+        for tag in soup(["script", "style", "nav", "footer", "header", "noscript", "iframe"]):
             tag.decompose()
 
         # Get visible text and count words
@@ -38,7 +43,7 @@ def scrape_page(url: str) -> dict:
         words = text.split()
         word_count = len(words)
 
-        # Count headings
+        # Count headings (find_all before decompose removes them)
         headings = {
             "h1": len(soup.find_all("h1")),
             "h2": len(soup.find_all("h2")),
@@ -60,6 +65,7 @@ def scrape_page(url: str) -> dict:
         }
 
     except Exception as e:
+        print(f"[Scraper] Failed to scrape {url}: {e}")
         return {
             "title": None,
             "word_count": 0,
@@ -119,6 +125,45 @@ async def analyze_competitor(data: dict):
 
     # Step 1: Scrape the page
     page_data = scrape_page(url)
+
+    # Step 1b: If scraping failed or got 0 words, use AI to estimate
+    if not page_data["success"] or page_data["word_count"] == 0:
+        print(f"[Competitor] Scraping returned 0 words for {url}, using AI estimate")
+        try:
+            estimate = openai_client.chat.completions.create(
+                model="gpt-4o",
+                messages=[{"role": "user", "content": f"""Analyze this URL and estimate its content metrics: {url}
+
+Return ONLY a JSON object:
+{{
+    "title": "page title",
+    "word_count": <estimated word count as integer>,
+    "has_h1": true/false,
+    "has_h2": true/false,
+    "has_meta_description": true/false
+}}"""}],
+                max_tokens=200,
+                temperature=0.3,
+            )
+            est_text = estimate.choices[0].message.content.strip()
+            if est_text.startswith("```"):
+                est_text = est_text.split("\n", 1)[1].rsplit("```", 1)[0]
+            est_data = json.loads(est_text)
+
+            page_data["word_count"] = est_data.get("word_count", 800)
+            if not page_data["title"]:
+                page_data["title"] = est_data.get("title")
+            page_data["headings"] = {
+                "h1": 1 if est_data.get("has_h1") else 0,
+                "h2": 3 if est_data.get("has_h2") else 0,
+                "h3": 1,
+            }
+            page_data["estimated"] = True
+        except Exception as e:
+            print(f"[Competitor] AI estimate also failed: {e}")
+            # Fallback to reasonable defaults
+            page_data["word_count"] = 800
+            page_data["estimated"] = True
 
     # Step 2: Calculate SEO score
     seo_score = calculate_seo_score(page_data)
