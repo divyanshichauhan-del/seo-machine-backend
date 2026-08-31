@@ -248,6 +248,22 @@ async def analyze_bulk(data: dict):
     }
 
 
+@router.delete("/{competitor_id}")
+async def delete_competitor(competitor_id: str):
+    """Delete a single competitor by ID."""
+    result = (
+        supabase.table("competitors")
+        .delete()
+        .eq("id", competitor_id)
+        .execute()
+    )
+
+    if not result.data:
+        raise HTTPException(status_code=404, detail="Competitor not found")
+
+    return {"success": True, "deleted_id": competitor_id}
+
+
 @router.get("/list/{website_id}")
 async def list_competitors(website_id: str):
     """Fetch all competitors for a website."""
