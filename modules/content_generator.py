@@ -301,6 +301,9 @@ Return ONLY the JSON.""")
                 "score": 65,
             })
 
+        # Delete any existing research for this topic+website to prevent duplicates
+        supabase.table("research").delete().eq("user_id", user_id).eq("website_id", website_id).eq("topic", topic).execute()
+
         supabase.table("research").insert({
             "user_id": user_id,
             "website_id": website_id,
