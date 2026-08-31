@@ -134,7 +134,7 @@ Instructions:
 8. Naturally incorporate the topic keyword throughout""", max_tokens=4000)
 
         pipeline_results["seo_optimizer"] = {"article_length": len(article.split())}
-        heading_count = content.count("##") if "##" in article else 0
+        heading_count = article.count("##") if "##" in article else 0
         log_agent(content_id, user_id, "SEO Optimizer", "completed", {
             "title_tag": "optimized",
             "heading_fixes": heading_count,
